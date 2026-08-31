@@ -29,8 +29,8 @@ ghc-rts-sys = { path = "../rts-sys", optional = true }
 libc.workspace = true
 loom = { version = "0.7.2", optional = true }
 printf-compat = "0.4.0"
-quickcheck_macros = "1.0.0"
+quickcheck_macros = "1.2.0"
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-quickcheck = "1.0.3"
+quickcheck = "1.1.0"

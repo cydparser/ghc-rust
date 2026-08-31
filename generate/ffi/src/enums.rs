@@ -70,7 +70,7 @@ where
 {
     let arms: Vec<Arm> = variant_discriminants(variants)
         .map(|(d, v)| {
-            let d = Lit::Int(proc2::Literal::isize_unsuffixed(d).into());
+            let d = Lit::new(proc2::Literal::isize_unsuffixed(d));
             let variant = &v.ident;
 
             parse_quote! {

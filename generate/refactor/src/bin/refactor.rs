@@ -148,7 +148,7 @@ impl VisitMut for Refactor {
         }
     }
 
-    fn visit_type_bare_fn_mut(&mut self, type_bare_fn: &mut syn::TypeBareFn) {
+    fn visit_type_bare_fn_mut(&mut self, type_bare_fn: &mut syn::TypeFnPtr) {
         let is_ffi = type_bare_fn
             .abi
             .as_ref()

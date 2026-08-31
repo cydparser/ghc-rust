@@ -1,4 +1,3 @@
-#![feature(c_variadic)]
 #![feature(likely_unlikely)]
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]

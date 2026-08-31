@@ -144,7 +144,7 @@ impl Symbols {
 
     pub fn is_copy_type(&self, ty: &Type) -> bool {
         match ty {
-            Type::BareFn(_) => true,
+            Type::FnPtr(_) => true,
             Type::Path(type_path) => type_path
                 .path
                 .segments
@@ -197,7 +197,7 @@ impl Symbols {
 
     pub fn is_pointer_type(&self, ty: &Type) -> bool {
         match ty {
-            Type::BareFn(_) => true,
+            Type::FnPtr(_) => true,
             Type::Path(type_path) => {
                 let Some(ident) = type_path.path.get_ident() else {
                     return false;
@@ -233,7 +233,7 @@ impl Symbols {
     pub fn is_std_type(&self, ty: &Type) -> bool {
         match ty {
             Type::Array(type_array) => self.is_std_type(type_array.elem.as_ref()),
-            Type::BareFn(type_bare_fn) => {
+            Type::FnPtr(type_bare_fn) => {
                 type_bare_fn
                     .inputs
                     .iter()
@@ -280,7 +280,7 @@ pub fn prefix_with_sys(symbols: &Symbols, ty: &Type) -> Type {
             array.elem = Box::new(prefix_with_sys(symbols, type_array.elem.as_ref()));
             Type::Array(array)
         }
-        Type::BareFn(type_bare_fn) => {
+        Type::FnPtr(type_bare_fn) => {
             let mut type_bare_fn = type_bare_fn.clone();
 
             for fn_arg in type_bare_fn.inputs.iter_mut() {
@@ -291,7 +291,7 @@ pub fn prefix_with_sys(symbols: &Symbols, ty: &Type) -> Type {
                 **rty = prefix_with_sys(symbols, rty);
             }
 
-            Type::BareFn(type_bare_fn)
+            Type::FnPtr(type_bare_fn)
         }
         Type::Path(type_path) => {
             if let Some(ps) = type_path.path.segments.last()

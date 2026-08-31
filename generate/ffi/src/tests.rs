@@ -8,6 +8,7 @@ pub fn test_layout(symbols: &Symbols, ident: &Ident) -> syn::ItemFn {
         symbols,
         ident,
         &Type::Path(syn::TypePath {
+            attrs: vec![],
             qself: None,
             path: syn::Path {
                 leading_colon: None,

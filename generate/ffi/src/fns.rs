@@ -103,6 +103,7 @@ pub fn tests(
 
             if indirection_levels > 0 {
                 cmp_ty = Some(Type::Reference(syn::TypeReference {
+                    attrs: vec![],
                     and_token: Default::default(),
                     lifetime: None,
                     mutability: None,
@@ -211,7 +212,7 @@ fn as_type_details<'a>(symbols: &Symbols, ty: &'a syn::Type) -> Option<TypeDetai
 
     match ty {
         syn::Type::Never(_) => None,
-        syn::Type::BareFn(_) => Some(TypeDetails {
+        syn::Type::FnPtr(_) => Some(TypeDetails {
             is_std: false,
             is_simple: false,
             indirection_levels: 0,

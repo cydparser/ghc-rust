@@ -303,7 +303,7 @@ impl SymbolVisitor {
     fn is_std_type(&self, ty: &Type) -> bool {
         match ty {
             Type::Array(type_array) => self.is_std_type(type_array.elem.as_ref()),
-            Type::BareFn(type_bare_fn) => {
+            Type::FnPtr(type_bare_fn) => {
                 type_bare_fn
                     .inputs
                     .iter()
@@ -364,7 +364,7 @@ impl SymbolVisitor {
         fn push_exposed(visitor: &SymbolVisitor, syms: &mut Vec<String>, ty: &Type) {
             match ty {
                 Type::Array(type_array) => push_exposed(visitor, syms, type_array.elem.as_ref()),
-                Type::BareFn(type_bare_fn) => {
+                Type::FnPtr(type_bare_fn) => {
                     for arg in type_bare_fn.inputs.iter() {
                         push_exposed(visitor, syms, &arg.ty);
                     }
@@ -399,7 +399,8 @@ impl<'ast> syn::visit::Visit<'ast> for SymbolVisitor {
                 ..
             } = &i.sig;
 
-            Type::BareFn(syn::TypeBareFn {
+            Type::FnPtr(syn::TypeFnPtr {
+                attrs: vec![],
                 lifetimes: None,
                 unsafety: None,
                 abi: None,
@@ -412,7 +413,7 @@ impl<'ast> syn::visit::Visit<'ast> for SymbolVisitor {
                         let syn::FnArg::Typed(syn::PatType { attrs, ty, .. }) = arg else {
                             panic!("unexpected receiver: {:?}", i);
                         };
-                        syn::BareFnArg {
+                        syn::NamedArg {
                             attrs,
                             name: None,
                             ty: *ty,
@@ -498,7 +499,7 @@ impl<'ast> syn::visit::Visit<'ast> for SymbolVisitor {
             }
 
             match ty {
-                syn::Type::BareFn(_) => _ = visitor.pointer_types.insert(ident.clone()),
+                syn::Type::FnPtr(_) => _ = visitor.pointer_types.insert(ident.clone()),
                 syn::Type::Path(ty_path) => {
                     if let Some(cs) = ty_path.path.segments.last() {
                         if let syn::PathArguments::AngleBracketed(angle_args) = &cs.arguments {
