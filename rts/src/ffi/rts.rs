@@ -50,25 +50,3 @@ pub mod ticky;
 pub mod timer;
 pub mod tty;
 pub mod utils;
-
-#[cfg(test)]
-mod tests;
-
-#[ffi(compiler)]
-pub const IN_STG_CODE: u32 = 0;
-
-#[ffi(ghc_lib, libraries)]
-pub const _REENTRANT: u32 = 1;
-
-pub(crate) const ASSERTS_ENABLED: u32 = 1;
-
-#[ffi(ghc_lib)]
-pub const EXIT_INTERNAL_ERROR: i32 = 254;
-
-pub(crate) const EXIT_DEADLOCK: i32 = 253;
-
-pub(crate) const EXIT_INTERRUPTED: i32 = 252;
-
-pub(crate) const EXIT_HEAPOVERFLOW: i32 = 251;
-
-pub(crate) const EXIT_KILLED: i32 = 250;

@@ -2483,7 +2483,7 @@ unsafe fn scheduleThreadOn(mut cap: *mut Capability, mut cpu: StgWord, mut tso: 
 unsafe fn scheduleWaitThread(
     mut tso: *mut StgTSO,
     mut ret: *mut HaskellObj,
-    mut pcap: *mut *mut Capability,
+    mut pcap: *const *mut Capability,
 ) {
     let mut task = null_mut::<Task>();
     let mut cap = null_mut::<Capability>();

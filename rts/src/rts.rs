@@ -1,3 +1,12 @@
+use crate::prelude::*;
+
+#[cfg(test)]
+mod tests;
+
+#[ffi(compiler)]
+#[cfg(not(feature = "in_stg_code"))]
+pub const IN_STG_CODE: u32 = 0;
+
 macro_rules! RTS_UNLIKELY {
     ($expr:expr) => {
         ::std::hint::unlikely($expr)

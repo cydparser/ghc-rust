@@ -30,7 +30,7 @@ pub(crate) struct Task_ {
     pub(crate) cond: Condition,
     pub(crate) lock: Mutex,
     pub(crate) wakeup: bool,
-    pub(crate) cap: *mut Capability_,
+    pub(crate) cap: *mut Capability,
     pub(crate) incall: *mut InCall_,
     pub(crate) n_spare_incalls: u32,
     pub(crate) spare_incalls: *mut InCall_,

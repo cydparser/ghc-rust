@@ -20,9 +20,7 @@ use crate::rts_messages::_assertFail;
 use crate::schedule::appendToRunQueue;
 use crate::sm::gc::evac_fn;
 use crate::sm::non_moving_mark::nonmovingIsAlive;
-use crate::sparks::{SparkPool, fizzledSpark, sparkPoolSize};
 use crate::stg::types::{StgHalfWord, StgInt, StgPtr, StgWord, StgWord16};
-use crate::stg::types::{StgInt, StgWord, StgWord16};
 use crate::thread_labels::setThreadLabel;
 use crate::trace::{
     DEBUG_RTS, trace_, traceEventCreateSparkThread, traceEventSparkCreate, traceEventSparkDud,
@@ -82,11 +80,11 @@ pub(crate) unsafe fn fizzledSpark(mut spark: *mut StgClosure) -> bool {
             != 0;
 }
 
-unsafe fn allocSparkPool() -> *mut SparkPool {
+pub(crate) unsafe fn allocSparkPool() -> *mut SparkPool {
     return newWSDeque(RtsFlags.ParFlags.maxLocalSparks) as *mut SparkPool;
 }
 
-unsafe fn freeSparkPool(mut pool: *mut SparkPool) {
+pub(crate) unsafe fn freeSparkPool(mut pool: *mut SparkPool) {
     freeWSDeque(pool as *mut WSDeque);
 }
 
@@ -354,7 +352,11 @@ unsafe fn pruneSparkQueue(mut nonmovingMarkFinished: bool, mut cap: *mut Capabil
     };
 }
 
-unsafe fn traverseSparkQueue(mut evac: evac_fn, mut user: *mut c_void, mut cap: *mut Capability) {
+pub(crate) unsafe fn traverseSparkQueue(
+    mut evac: evac_fn,
+    mut user: *mut c_void,
+    mut cap: *mut Capability,
+) {
     let mut sparkp = null_mut::<*mut StgClosure>();
     let mut pool = null_mut::<SparkPool>();
     let mut top: StgWord = 0;

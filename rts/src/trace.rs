@@ -22,12 +22,12 @@ use crate::event_log::{
 };
 use crate::ffi::rts::constants::{BlockedOnBlackHole, StackOverflow};
 use crate::ffi::rts::ipe::{InfoProvEnt, formatClosureDescIpe};
-use crate::ffi::rts::os_threads::{Mutex, initMutex, kernelThreadId, osThreadId};
 use crate::ffi::rts::prof::ccs::CostCentreStack;
 use crate::ffi::rts::storage::tso::{StgThreadID, StgThreadReturnCode};
 use crate::ffi::rts::types::StgTSO;
 use crate::ffi::stg::W_;
 use crate::ghcversion::__GLASGOW_HASKELL_FULL_VERSION__;
+use crate::os::threads::{Mutex, initMutex, kernelThreadId, osThreadId};
 use crate::prelude::*;
 use crate::printer::what_next_strs;
 use crate::rts_api::getFullProgArgv;
@@ -1103,7 +1103,7 @@ unsafe fn traceSparkEvent_stderr(
             debugBelch(
                 c"cap %d: stealing a spark from cap %d\n".as_ptr(),
                 (*cap).no,
-                info1 as i32,
+                info1 as c_int,
             );
         }
         EVENT_SPARK_FIZZLE => {
@@ -1118,7 +1118,7 @@ unsafe fn traceSparkEvent_stderr(
         _ => {
             barf(
                 c"traceSparkEvent: unknown event tag %d".as_ptr(),
-                tag as i32,
+                tag as c_int,
             );
         }
     }
@@ -1321,7 +1321,7 @@ unsafe extern "C" fn traceCap_stderr(mut cap: *mut Capability, msg: *const c_cha
     vtraceCap_stderr(cap, msg, args);
 }
 
-unsafe extern "C" fn traceCap_(mut cap: *mut Capability, msg: *const c_char, args: ...) {
+unsafe extern "C" fn traceCap_(cap: *mut Capability, msg: *const c_char, args: ...) {
     if RtsFlags.TraceFlags.tracing == TRACE_STDERR {
         vtraceCap_stderr(cap, msg, args);
     } else {
@@ -1354,7 +1354,7 @@ unsafe fn vtrace_stderr(mut msg: *const c_char, ap: VaList) {
     }
 }
 
-unsafe extern "C" fn trace_(mut msg: *const c_char, args: ...) {
+unsafe extern "C" fn trace_(msg: *const c_char, args: ...) {
     if RtsFlags.TraceFlags.tracing == TRACE_STDERR {
         vtrace_stderr(msg, args);
     } else {

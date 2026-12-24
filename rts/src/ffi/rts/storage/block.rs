@@ -1,8 +1,10 @@
+use std::mem::ManuallyDrop;
+
 use crate::ffi::rts::storage::gc::generation_;
 use crate::prelude::*;
 #[cfg(feature = "cbindgen")]
 pub use crate::sm::block_alloc::{allocAlignedGroupOnNode, allocGroup_lock, freeGroup_lock};
-use crate::stg::types::{StgPtr, StgWord, StgWord16, StgWord32};
+use crate::stg::types::{StgAtomicPtr, StgPtr, StgWord, StgWord16, StgWord32};
 
 #[cfg(test)]
 mod tests;
@@ -96,7 +98,7 @@ pub union bdescr_free_or_nonmoving {
     /// value (StgPtr)(-1) is used to indicate that a block is unallocated.
     ///
     /// Unused by the non-moving allocator.
-    pub free: StgPtr,
+    pub free: ManuallyDrop<StgAtomicPtr>,
     pub nonmoving_segment: NonmovingSegmentInfo,
 }
 

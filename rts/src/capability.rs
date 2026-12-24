@@ -1,4 +1,19 @@
+/*!
+ * = Capabilities
+ *
+ * A Capability represents the token required to execute STG code,
+ * and all the state an OS thread/task needs to run Haskell code:
+ * its STG registers, a pointer to its TSO, a nursery etc. During
+ * STG execution, a pointer to the capability is kept in a
+ * register (BaseReg; actually it is a pointer to cap->r).
+ *
+ * Only in a threaded (`feature = "way_threaded"`) build will there be multiple capabilities,
+ * for non-threaded builds there is only one global capability, namely
+ * MainCapability.
+ */
+
 use std::alloc::Layout;
+use std::slice;
 
 use crate::ffi::prof::ccs::{CCS_SYSTEM, CostCentreStack, CostCentreStack_};
 use crate::ffi::rts::config::MAX_N_CAPABILITIES;
@@ -13,17 +28,19 @@ use crate::ffi::rts::storage::gc::nursery_;
 use crate::ffi::rts::storage::tso::StgTSO_;
 use crate::ffi::rts::timer::{startTimer, stopTimer};
 use crate::ffi::rts::types::{StgClosure, StgTSO};
-use crate::ffi::rts::{
-    OS_TRY_ACQUIRE_LOCK, getNumberOfProcessors, initMutex, osThreadId, osThreadIsAlive,
-    shutdownThread, signalCondition, waitCondition, yieldThread,
-};
 use crate::ffi::stg::misc_closures::{
     __stg_EAGER_BLACKHOLE_info, __stg_gc_enter_1, __stg_gc_fun, stg_END_STM_CHUNK_LIST_closure,
     stg_END_STM_WATCH_QUEUE_closure, stg_END_TSO_QUEUE_closure, stg_NO_TREC_closure,
 };
 use crate::ffi::stg::regs::{StgFunTable, StgRegTable, StgUnion};
-use crate::io_manager::CapIOManager;
-use crate::io_manager::{initCapabilityIOManager, markCapabilityIOManager, stopIOManager};
+use crate::io_manager::{
+    CapIOManager, initCapabilityIOManager, markCapabilityIOManager, stopIOManager,
+};
+use crate::os::threads::{
+    self as os, ACQUIRE_LOCK, ASSERT_LOCK_HELD, OS_TRY_ACQUIRE_LOCK, RELEASE_LOCK,
+    getNumberOfProcessors, initMutex, osThreadId, osThreadIsAlive, shutdownThread, signalCondition,
+    waitCondition, yieldThread,
+};
 use crate::prelude::*;
 use crate::profiling::CCS_IDLE;
 use crate::rts_flags::RtsFlags;
@@ -53,9 +70,10 @@ use crate::task::{
 };
 use crate::trace::{
     CAPSET_CLOCKDOMAIN_DEFAULT, CAPSET_OSPROCESS_DEFAULT, CapsetType, CapsetTypeClockdomain,
-    CapsetTypeOsProcess, DEBUG_RTS, trace_, traceCapCreate, traceCapDelete, traceCapsetAssignCap,
-    traceCapsetCreate, traceCapsetDelete, traceCapsetRemoveCap, traceEventGcEnd, traceEventGcStart,
-    traceEventSparkFizzle, traceEventSparkRun, traceEventSparkSteal, traceSparkCounters,
+    CapsetTypeOsProcess, DEBUG_RTS, debugTrace, trace_, traceCapCreate, traceCapDelete,
+    traceCapsetAssignCap, traceCapsetCreate, traceCapsetDelete, traceCapsetRemoveCap,
+    traceEventGcEnd, traceEventGcStart, traceEventSparkFizzle, traceEventSparkRun,
+    traceEventSparkSteal, traceSparkCounters,
 };
 
 #[cfg(test)]
@@ -101,9 +119,9 @@ pub(crate) struct Capability_ {
     pub(crate) total_allocated: u64,
     pub(crate) spare_workers: *mut Task,
     pub(crate) n_spare_workers: u32,
-    pub(crate) lock: Mutex,
-    pub(crate) returning_tasks_hd: *mut Task,
-    pub(crate) returning_tasks_tl: *mut Task,
+    pub(crate) lock: os::Mutex,
+    pub(crate) returning_tasks_hd: *mut Task_,
+    pub(crate) returning_tasks_tl: *mut Task_,
     pub(crate) n_returning_tasks: AtomicU32,
     pub(crate) inbox: AtomicPtr<Message>,
     pub(crate) putMVars: AtomicPtr<PutMVar_>,
@@ -114,6 +132,18 @@ pub(crate) struct Capability_ {
     pub(crate) free_trec_chunks: *mut StgTRecChunk,
     pub(crate) free_trec_headers: *mut StgTRecHeader,
     pub(crate) transaction_tokens: u32,
+}
+
+macro_rules! ASSERT_RETURNING_TASKS {
+    ($cap:expr , $task:expr) => {
+        if cfg!(feature = "way_threaded") {
+            rts_assert!(
+                !$cap.returning_tasks_hd.is_null()
+                    || ($cap.returning_tasks_tl.is_null()
+                        && $cap.n_returning_tasks.load(Relaxed) == 0)
+            )
+        }
+    };
 }
 
 pub(crate) type PutMVar = PutMVar_;
@@ -149,48 +179,42 @@ pub(crate) unsafe fn regTableToCapability(reg: *mut StgRegTable) -> *mut Capabil
 }
 
 #[inline]
-pub(crate) unsafe fn getCapability(i: isize) -> *mut Capability {
-    (*capabilities.load(Relaxed).offset(i)).load(Relaxed)
+pub(crate) unsafe fn getCapability(i: usize) -> *mut Capability {
+    (*capabilities.load(Relaxed).add(i)).load(Relaxed)
 }
 
 #[inline]
-pub(crate) unsafe fn recordMutableCap(
-    mut p: *const StgClosure,
-    mut cap: *mut Capability,
-    mut r#gen: u32,
-) {
-    let mut bd = null_mut::<bdescr>();
-    bd = *(*cap).mut_lists.offset(r#gen as isize);
+pub(crate) unsafe fn recordMutableCap(p: *const StgClosure, cap: *mut Capability_, gen_idx: usize) {
+    let mut_lists = slice::from_raw_parts((*cap).mut_lists, RtsFlags.GcFlags.generations as usize);
+    let mut bd: *mut bdescr = mut_lists[gen_idx];
 
-    if (&raw mut (*bd).union_free_or_nonmoving.free).load(Relaxed)
-        >= (*bd).start.offset(BLOCK_SIZE_W as isize)
+    if (*bd).union_free_or_nonmoving.free.load(Relaxed) >= (*bd).start.offset(BLOCK_SIZE_W as isize)
     {
-        let mut new_bd = null_mut::<bdescr>();
-        new_bd = allocBlockOnNode_lock((*cap).node);
-        (*new_bd).link = bd as *mut bdescr_;
-        (*new_bd).union_free_or_nonmoving.free = (*new_bd).start;
+        let mut new_bd = allocBlockOnNode_lock((*cap).node);
+        (*new_bd).link = bd;
+        (*new_bd)
+            .union_free_or_nonmoving
+            .free
+            .store((*new_bd).start, Relaxed);
         bd = new_bd;
-
-        let ref mut fresh20 = *(*cap).mut_lists.offset(r#gen as isize);
-        *fresh20 = bd;
+        mut_lists[gen_idx] = bd;
     }
 
-    ((*bd).union_free_or_nonmoving.free).store(p as StgWord, Relaxed);
-    (&raw mut (*bd).union_free_or_nonmoving.free).store(
-        (&raw mut (*bd).union_free_or_nonmoving.free)
-            .load(Relaxed)
-            .offset(1),
+    let p: StgPtr = p.cast_mut();
+
+    (*bd).union_free_or_nonmoving.free.store(p, Relaxed);
+    (*bd).union_free_or_nonmoving.free.store(
+        (*bd).union_free_or_nonmoving.free.load(Relaxed).offset(1),
         Relaxed,
     );
 }
 
 #[inline]
-pub(crate) unsafe fn recordClosureMutated(cap: *mut Capability, mut p: *mut StgClosure) {
-    let mut bd = null_mut::<bdescr>();
-    bd = Bdescr(p as StgPtr);
+pub(crate) unsafe fn recordClosureMutated(cap: *mut Capability_, mut p: *mut StgClosure) {
+    let mut bd = Bdescr(p as StgPtr);
 
     if (*bd).gen_no as i32 != 0 {
-        recordMutableCap(p, cap, (*bd).gen_no as u32);
+        recordMutableCap(p, cap, (*bd).gen_no);
     }
 }
 
@@ -409,10 +433,7 @@ pub static mut MainCapability: Capability = Capability_ {
     total_allocated: 0,
     spare_workers: null_mut::<Task>(),
     n_spare_workers: 0,
-    lock: _opaque_pthread_mutex_t {
-        __sig: 0,
-        __opaque: [0; 56],
-    },
+    lock: os::Mutex::new(),
     returning_tasks_hd: null_mut::<Task>(),
     returning_tasks_tl: null_mut::<Task>(),
     n_returning_tasks: AtomicU32::new(0),
@@ -434,10 +455,10 @@ pub static mut MainCapability: Capability = Capability_ {
     transaction_tokens: 0,
 };
 
-static n_capabilities: AtomicIsize = AtomicIsize::new(0);
+static n_capabilities: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
-pub fn getNumCapabilities() -> isize {
+pub fn getNumCapabilities() -> usize {
     n_capabilities.load(Relaxed)
 }
 
@@ -560,18 +581,11 @@ unsafe fn anySparks() -> bool {
 }
 
 unsafe fn newReturningTask(cap: *mut Capability, mut task: *mut Task) {
-    if (pthread_mutex_lock(&raw mut (*cap).lock) == 11) as i32 as i64 != 0 {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 209);
-    }
-
-    rts_assert!(!(*task).next.is_null());
+    ASSERT_LOCK_HELD!(&raw mut (*cap).lock);
+    rts_assert!((*task).next.is_null());
 
     if !(*cap).returning_tasks_hd.is_null() {
-        if (*(*cap).returning_tasks_tl).next.is_null() as i32 as i64 != 0 {
-        } else {
-            _assertFail(c"rts/Capability.c".as_ptr(), 212);
-        }
+        rts_assert!((*cap).returning_tasks_tl.next.is_null());
 
         (*(*cap).returning_tasks_tl).next = task as *mut Task_;
     } else {
@@ -597,41 +611,23 @@ unsafe fn newReturningTask(cap: *mut Capability, mut task: *mut Task) {
 }
 
 unsafe fn popReturningTask(cap: *mut Capability) -> *mut Task {
-    if (pthread_mutex_lock(&raw mut (*cap).lock) == 11) as i32 as i64 != 0 {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 228);
-    }
-
-    let mut task = null_mut::<Task>();
-    task = (*cap).returning_tasks_hd;
-
-    if !task.is_null() as i32 as i64 != 0 {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 231);
-    }
-
-    (*cap).returning_tasks_hd = (*task).next as *mut Task;
+    ASSERT_LOCK_HELD!(&raw mut (*cap).lock);
+    let task = (*cap).returning_tasks_hd;
+    rts_assert!(!task.is_null());
+    (*cap).returning_tasks_hd = (*task).next;
 
     if (*cap).returning_tasks_hd.is_null() {
-        (*cap).returning_tasks_tl = null_mut::<Task>();
+        (*cap).returning_tasks_tl = null_mut();
     }
 
-    (*task).next = null_mut::<Task_>();
+    (*task).next = null_mut();
 
+    // See Note [Data race in shouldYieldCapability] in schedule.rs.
     (*cap).n_returning_tasks.fetch_sub(1, Relaxed);
 
-    if (if (*cap).returning_tasks_hd.is_null() {
-        ((*cap).returning_tasks_tl.is_null() && (*cap).n_returning_tasks.load(Relaxed) == 0) as i32
-    } else {
-        1
-    } != 0) as i32 as i64
-        != 0
-    {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 241);
-    }
+    ASSERT_RETURNING_TASKS!(*cap, *task);
 
-    return task;
+    task
 }
 
 unsafe fn initCapability(cap: *mut Capability, i: u32) {
@@ -686,12 +682,10 @@ unsafe fn initCapability(cap: *mut Capability, i: u32) {
 
     (*cap).current_segments = null_mut::<*mut NonmovingSegment>();
     (*cap).upd_rem_set.queue.blocks = null_mut::<bdescr>();
-    g = 0;
 
-    while g < RtsFlags.GcFlags.generations {
-        let ref mut fresh7 = *(*cap).mut_lists.offset(g as isize);
+    for g in 0..RtsFlags.GcFlags.generations as usize {
+        let ref mut fresh7 = *(*cap).mut_lists.add(g);
         *fresh7 = null_mut::<bdescr>();
-        g = g.wrapping_add(1);
     }
 
     (*cap).weak_ptr_list_hd = null_mut::<StgWeak>();
@@ -758,11 +752,11 @@ unsafe fn initCapabilities() {
         }
     }
 
-    let mut core_count = getNumberOfProcessors();
+    let core_count = getNumberOfProcessors() as usize;
 
     let flag_n_capabilities = RtsFlags.ParFlags.nCapabilities as usize;
 
-    if core_count > max_n_capabilities {
+    if core_count > max_n_capabilities.load(Relaxed) {
         max_n_capabilities.store(core_count, Relaxed);
     }
 
@@ -781,7 +775,7 @@ unsafe fn initCapabilities() {
     n_capabilities.store(0, Relaxed);
     moreCapabilities(caps, 0, flag_n_capabilities as isize);
     capabilities.store(caps, Relaxed);
-    n_capabilities.store(flag_n_capabilities as isize, Relaxed);
+    n_capabilities.store(flag_n_capabilities, Relaxed);
     enabled_capabilities.store(flag_n_capabilities as u32, Relaxed);
 
     for i in 0..n_numa_nodes as usize {
@@ -826,52 +820,27 @@ unsafe fn interruptAllCapabilities() {
 }
 
 unsafe fn giveCapabilityToTask(cap: *mut Capability, mut task: *mut Task) {
-    if (pthread_mutex_lock(&raw mut (*cap).lock) == 11) as i32 as i64 != 0 {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 517);
-    }
-
-    if ((*task).cap == cap) as i32 as i64 != 0 {
-    } else {
-        _assertFail(c"rts/Capability.c".as_ptr(), 518);
-    }
-
-    if DEBUG_RTS != 0 && RtsFlags.DebugFlags.scheduler as i64 != 0 {
-        trace_(
-            c"passing capability %d to %s %#llx".as_ptr(),
-            (*cap).no,
-            if !(*task).incall.is_null() && !(*(*task).incall).tso.is_null() {
-                c"bound task".as_ptr()
-            } else {
-                c"worker".as_ptr()
-            },
-            serialisableTaskId(task),
-        );
-    }
-
-    let mut __r = pthread_mutex_lock(&raw mut (*task).lock);
-
-    if __r != 0 {
-        barf(
-            c"ACQUIRE_LOCK failed (%s:%d): %d".as_ptr(),
-            c"rts/Capability.c".as_ptr(),
-            522,
-            __r,
-        );
-    }
+    ASSERT_LOCK_HELD!(&raw mut (*cap).lock);
+    rts_assert!(task.cap == cap);
+    debugTrace!(
+        scheduler,
+        "passing capability %d to %s %llx",
+        (*cap).no,
+        if !(*task).incall.is_null() && !(*task).incall.tso.is_null() {
+            c"bound task".as_ptr()
+        } else {
+            c"worker".as_ptr()
+        },
+        serialisableTaskId(task),
+    );
+    ACQUIRE_LOCK!(&raw mut (*task).lock);
 
     if !(*task).wakeup {
         (*task).wakeup = true;
         signalCondition(&raw mut (*task).cond);
     }
 
-    if pthread_mutex_unlock(&raw mut (*task).lock) != 0 {
-        barf(
-            c"RELEASE_LOCK: I do not own this lock: %s %d".as_ptr(),
-            c"rts/Capability.c".as_ptr(),
-            530,
-        );
-    }
+    RELEASE_LOCK!(&raw mut (*task).lock);
 }
 
 pub(crate) unsafe fn releaseCapability_(cap: *mut Capability, mut always_wakeup: bool) {
@@ -1277,13 +1246,13 @@ unsafe fn find_capability_for_task(mut task: *const Task) -> *mut Capability {
     if (*task).preferred_capability != -1 {
         getCapability(((*task).preferred_capability) % enabled_capabilities.load(Relaxed))
     } else {
-        let cap: *mut Capability = last_free_capability[(*task).node as isize].load(Relaxed);
+        let cap: *mut Capability = last_free_capability[(*task).node as usize].load(Relaxed);
 
         if !capability_is_busy(cap) {
             cap
         } else {
-            let from = (*task).node as isize;
-            let to = enabled_capabilities.load(Relaxed) as isize;
+            let from = (*task).node as usize;
+            let to = enabled_capabilities.load(Relaxed) as usize;
 
             for i in (from..to).step_by(n_numa_nodes as usize) {
                 if (*getCapability(i)).running_task.load(Relaxed).is_null() {

@@ -12,6 +12,7 @@ license-file = "LICENSE"
 [features]
 default = ["sys", "way_debug", "way_profiling", "way_threaded"]
 cbindgen = []
+in_stg_code = []
 loom = ["dep:loom"]
 sys = ["dep:ghc-rts-sys"]
 tracing = ["dep:tracing", "ghc-macros/tracing"]

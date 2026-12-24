@@ -20,9 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_TASKMO
 
 use crate::event_log::flushAllCapsEventsBufs;
 use crate::ffi::ghcversion::__GLASGOW_HASKELL_FULL_VERSION__;
-use crate::ffi::rts::{EXIT_INTERNAL_ERROR, stg_exit};
 use crate::prelude::*;
 use crate::rts_flags::{RtsFlags, TRACE_EVENTLOG, get_prog_name};
+use crate::rts_startup::stg_exit;
 
 #[cfg(test)]
 mod tests;

@@ -1049,19 +1049,16 @@ pub unsafe extern "C" fn rts_evalStableIOMain(
 #[unsafe(no_mangle)]
 #[instrument]
 pub unsafe extern "C" fn rts_evalStableIO(
-    mut cap: *mut *mut Capability,
-    mut s: HsStablePtr,
-    mut ret: *mut HsStablePtr,
+    cap: *const *mut Capability,
+    s: HsStablePtr,
+    ret: *mut HsStablePtr,
 ) {
-    let mut tso = null_mut::<StgTSO>();
-    let mut p = null_mut::<StgClosure>();
+    let p = deRefStablePtr(s as StgStablePtr) as *mut StgClosure;
     let mut r = null_mut::<StgClosure>();
-    let mut stat = SchedulerStatus::NoStatus;
-    p = deRefStablePtr(s as StgStablePtr) as *mut StgClosure;
-    tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize as W_, p);
+    let tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize as W_, p);
     (*tso).flags |= (TSO_BLOCKEX | TSO_INTERRUPTIBLE) as StgWord32;
     scheduleWaitThread(tso, &raw mut r, cap);
-    stat = rts_getSchedStatus(*cap);
+    let stat = rts_getSchedStatus(*cap);
 
     if stat == SchedulerStatus::Success && !ret.is_null() {
         if !r.is_null() as i32 as i64 != 0 {

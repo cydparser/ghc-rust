@@ -8,7 +8,7 @@ use crate::ffi::rts::os_threads::{
     Condition, Mutex, broadcastCondition, closeCondition, closeMutex, initCondition, initMutex,
     osThreadId, signalCondition, timedWaitCondition, waitCondition,
 };
-use crate::ffi::rts::prof::ccs::{CCS_GC, CostCentreStack, CostCentreStack_};
+use crate::ffi::rts::prof::ccs::{CostCentreStack, CostCentreStack_};
 use crate::ffi::rts::spin_lock::{ACQUIRE_SPIN_LOCK, RELEASE_SPIN_LOCK, SpinLock};
 use crate::ffi::rts::storage::block::{
     BF_EVACUATED, BF_FRAGMENTED, BF_MARKED, BF_NONMOVING, BF_SWEPT, BLOCK_MASK, BLOCK_SIZE,
@@ -19,28 +19,24 @@ use crate::ffi::rts::storage::closure_macros::{SET_INFO, get_itbl};
 use crate::ffi::rts::storage::closures::{
     StgCompactNFData, StgCompactNFDataBlock, StgIndStatic, StgWeak,
 };
-use crate::ffi::rts::storage::gc::{
-    g0, generation, generation_, generations, initBdescr, memcount, nursery_, oldest_gen,
-};
 use crate::ffi::rts::storage::m_block::mblocks_allocated;
 use crate::ffi::rts::threads::{getNumCapabilities, n_capabilities};
 use crate::ffi::rts::time::{Time, getProcessElapsedTime};
 use crate::ffi::rts::types::{StgClosure, StgTSO};
+use crate::ffi::stg::BITS_PER_BYTE;
 use crate::ffi::stg::W_;
 use crate::ffi::stg::misc_closures::{stg_END_TSO_QUEUE_closure, stg_GCD_CAF_info};
 use crate::ffi::stg::smp::{atomic_dec, atomic_inc};
-use crate::ffi::stg::{BITS_PER_BYTE, W_};
 use crate::ldv_profile::LdvCensusForDead;
 use crate::prelude::*;
 use crate::prof_heap::heapCensus;
+use crate::profiling::CCS_GC;
 use crate::proftimer::performTickySample;
 use crate::retainer_profile::{g_retainerTraverseState, retainerStackBlocks};
 use crate::rts_api::{_RTSStats, GCDetails_, getRTSStats};
 use crate::rts_flags::{HEAP_BY_LDV, HEAP_BY_RETAINER, RtsFlags, get_rts_config};
-use crate::rts_messages::{_assertFail, barf};
-use crate::rts_utils::{
-    stgFree, stgFreeAligned, stgMallocAlignedBytes, stgMallocBytes, stgReallocBytes,
-};
+use crate::rts_messages::{_assertFail, barf, rts_assert};
+use crate::rts_utils::{stg_alloc, stg_free, stgFree, stgMallocBytes, stgReallocBytes};
 use crate::schedule::{heap_overflow, resurrectThreads};
 use crate::sm::block_alloc::{
     commitMBlockFreeing, countAllocdBlocks, countBlocks, deferMBlockFreeing, returnMemoryToOS,
@@ -48,7 +44,6 @@ use crate::sm::block_alloc::{
 use crate::sm::cnf::compactFree;
 use crate::sm::compact::compact;
 use crate::sm::evac::evacuate;
-use crate::sm::gc::{GcConfig, MutListScavStats, markCAFs};
 use crate::sm::gc_thread::{GC_THREAD_STANDING_BY, gc_thread, gc_thread_, gen_workspace};
 use crate::sm::gc_utils::{alloc_todo_block, allocBlockOnNode_sync};
 use crate::sm::mark_weak::{
@@ -65,8 +60,8 @@ use crate::sm::scav::{
 use crate::sm::storage::{
     END_OF_CAF_LIST, STATIC_BITS, STATIC_FLAG_A, STATIC_FLAG_B, calcNeeded, countNurseryBlocks,
     countOccupied, debug_caf_list, exec_block, gcThreadLiveBlocks, gcThreadLiveWords,
-    genLiveBlocks, genLiveCopiedWords, genLiveUncopiedWords, genLiveWords, n_nurseries, nurseries,
-    resetNurseries, resizeNurseries, resizeNurseriesFixed, sm_mutex,
+    genLiveBlocks, genLiveCopiedWords, genLiveUncopiedWords, genLiveWords, generations,
+    n_nurseries, nurseries, resetNurseries, resizeNurseries, resizeNurseriesFixed, sm_mutex,
 };
 use crate::sm::sweep::sweep;
 use crate::sparks::pruneSparkQueue;
@@ -90,6 +85,28 @@ use crate::ws_deque::{freeWSDeque, newWSDeque};
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) struct GcConfig {
+    pub(crate) collect_gen: u32,
+    pub(crate) do_heap_census: bool,
+    pub(crate) overflow_gc: bool,
+    pub(crate) deadlock_detect: bool,
+    pub(crate) nonconcurrent: bool,
+    pub(crate) parallel: bool,
+}
+
+pub(crate) struct MutListScavStats {
+    pub(crate) n_MUTVAR: StgWord,
+    pub(crate) n_MUTARR: StgWord,
+    pub(crate) n_MVAR: StgWord,
+    pub(crate) n_TVAR: StgWord,
+    pub(crate) n_TREC_CHUNK: StgWord,
+    pub(crate) n_TVAR_WATCH_QUEUE: StgWord,
+    pub(crate) n_TREC_HEADER: StgWord,
+    pub(crate) n_OTHERS: StgWord,
+}
+
+pub(crate) const WORK_UNIT_WORDS: usize = 128;
 
 #[ffi(compiler)]
 #[repr(C)]
@@ -145,14 +162,10 @@ pub type nursery = nursery_;
 pub type generation = generation_;
 
 #[inline]
-pub(crate) unsafe fn initBdescr(
-    mut bd: *mut bdescr,
-    mut r#gen: *mut generation,
-    mut dest: *mut generation,
-) {
-    (&raw mut (*bd).r#gen).store(r#gen, Ordering::Relaxed);
-    (&raw mut (*bd).gen_no).store((*r#gen).no as StgWord16, Ordering::Relaxed);
-    (&raw mut (*bd).dest_no).store((*dest).no as StgWord16, Ordering::Relaxed);
+pub(crate) unsafe fn initBdescr(bd: *mut bdescr, r#gen: *mut generation, dest: *mut generation) {
+    ((*bd).r#gen).store(r#gen, Ordering::Relaxed);
+    ((*bd).gen_no).store((*r#gen).no as StgWord16, Ordering::Relaxed);
+    ((*bd).dest_no).store((*dest).no as StgWord16, Ordering::Relaxed);
 
     if ((*r#gen).no < RtsFlags.GcFlags.generations) as i32 as i64 != 0 {
     } else {
@@ -198,9 +211,9 @@ static mut mutlist_scav_stats: MutListScavStats = MutListScavStats {
     n_OTHERS: 0,
 };
 
-static mut gc_threads: *mut *mut gc_thread = null_mut::<*mut gc_thread>();
+static mut gc_threads: AtomicPtr<AtomicPtr<gc_thread>> = AtomicPtr::new(null_mut());
 
-static mut gc_running_threads: StgWord = 0;
+static gc_running_threads: AtomicUsize = AtomicUsize::new(0);
 
 static mut gc_running_mutex: Mutex = _opaque_pthread_mutex_t {
     __sig: 0,
@@ -240,7 +253,7 @@ static mut gc_exit_mutex: Mutex = _opaque_pthread_mutex_t {
     __opaque: [0; 56],
 };
 
-static mut n_gc_exited: StgInt = 0;
+static n_gc_exited: AtomicIsize = AtomicIsize::new(0);
 
 static mut gc_exit_arrived_cv: Condition = Condition {
     cond: _opaque_pthread_cond_t {
@@ -287,8 +300,9 @@ static mut static_flag: u32 = STATIC_FLAG_B as u32;
 
 static mut prev_static_flag: u32 = STATIC_FLAG_A as u32;
 
-#[thread_local]
-static mut gct: *mut gc_thread = null_mut::<gc_thread>();
+thread_local! {
+    static gct: AtomicPtr::<gc_thread> = AtomicPtr::new(null_mut::<gc_thread>());
+}
 
 static mut mark_stack_top_bd: *mut bdescr = null_mut::<bdescr>();
 
@@ -499,7 +513,7 @@ unsafe fn GarbageCollect(mut config: GcConfig, mut cap: *mut Capability, mut idl
     work_stealing = RtsFlags.ParFlags.parGcLoadBalancingEnabled as i32 != 0
         && N >= RtsFlags.ParFlags.parGcLoadBalancingGen
         && is_par_gc() as i32 != 0;
-    (&raw mut gc_running_threads).store(0, Ordering::SeqCst);
+    (gc_running_threads).store(0, Ordering::SeqCst);
 
     if (n_gc_threads > 0) as i32 as i64 != 0 {
     } else {
@@ -1479,7 +1493,7 @@ unsafe fn heapOverflow() {
     heap_overflow = true;
 }
 
-unsafe fn new_gc_thread(mut n: u32, mut t: *mut gc_thread) {
+unsafe fn new_gc_thread(n: usize, mut t: *mut gc_thread) {
     let mut g: u32 = 0;
     let mut ws = null_mut::<gen_workspace>();
     (*t).cap = getCapability(n);
@@ -1489,11 +1503,10 @@ unsafe fn new_gc_thread(mut n: u32, mut t: *mut gc_thread) {
     (*t).free_blocks = null_mut::<bdescr>();
     (*t).gc_count = 0;
     init_gc_thread(t);
-    g = 0;
 
-    while g < RtsFlags.GcFlags.generations {
-        ws = (&raw mut (*t).gens as *mut gen_workspace).offset(g as isize) as *mut gen_workspace;
-        (*ws).0.r#gen = generations.offset(g as isize) as *mut generation;
+    for g in 0..RtsFlags.GcFlags.generations as usize {
+        ws = (*t).gens.offset(g);
+        (*ws).0.r#gen = generations.add(g);
 
         if (g == (*(*ws).0.r#gen).no) as i32 as i64 != 0 {
         } else {
@@ -1502,7 +1515,7 @@ unsafe fn new_gc_thread(mut n: u32, mut t: *mut gc_thread) {
 
         (*ws).0.my_gct = t as *mut gc_thread_;
 
-        let mut bd = allocBlockOnNode(n.wrapping_rem(n_numa_nodes));
+        let bd = allocBlockOnNode(n as u32 + n_numa_nodes);
         initBdescr(bd, (*ws).0.r#gen, (*(*ws).0.r#gen).to as *mut generation);
         (*bd).flags = BF_EVACUATED as StgWord16;
         (*bd).c2rust_unnamed.free = (*bd).start;
@@ -1521,51 +1534,59 @@ unsafe fn new_gc_thread(mut n: u32, mut t: *mut gc_thread) {
         (*ws).0.scavd_list = null_mut::<bdescr>();
         (*ws).0.n_scavd_blocks = 0;
         (*ws).0.n_scavd_words = 0;
-        g = g.wrapping_add(1);
     }
 }
 
 unsafe fn initGcThreads(mut from: u32, mut to: u32) {
-    let mut i: u32 = 0;
+    if cfg!(feature = "way_threaded") {
+        let mut i: u32 = 0;
 
-    if from > 0 {
-        gc_threads = stgReallocBytes(
-            gc_threads as *mut c_void,
-            (to as usize).wrapping_mul(size_of::<*mut gc_thread>() as usize),
-            c"initGcThreads".as_ptr(),
-        ) as *mut *mut gc_thread;
+        if from > 0 {
+            gc_threads = stgReallocBytes(
+                gc_threads as *mut c_void,
+                (to as usize).wrapping_mul(size_of::<*mut gc_thread>() as usize),
+                c"initGcThreads".as_ptr(),
+            ) as *mut *mut gc_thread;
+        } else {
+            gc_threads = stgMallocBytes(
+                (to as usize).wrapping_mul(size_of::<*mut gc_thread>() as usize),
+                c"initGcThreads".as_ptr(),
+            ) as *mut *mut gc_thread;
+
+            initMutex(&raw mut gc_entry_mutex);
+            initCondition(&raw mut gc_entry_arrived_cv);
+            initCondition(&raw mut gc_entry_start_now_cv);
+            initMutex(&raw mut gc_exit_mutex);
+            initCondition(&raw mut gc_exit_arrived_cv);
+            initCondition(&raw mut gc_exit_leave_now_cv);
+            initMutex(&raw mut gc_running_mutex);
+            initCondition(&raw mut gc_running_cv);
+        }
+
+        i = from;
+
+        while i < to {
+            let ref mut fresh21 = *gc_threads.offset(i as isize);
+
+            *fresh21 = stg_alloc(
+                size_of::<gc_thread>().wrapping_add(
+                    (RtsFlags.GcFlags.generations)
+                        .wrapping_mul(size_of::<gen_workspace>() as usize),
+                ),
+                align_of::<gc_thread>(),
+                c"alloc_gc_threads".as_ptr(),
+            );
+
+            new_gc_thread(i, *gc_threads.offset(i as isize));
+            i = i.wrapping_add(1);
+        }
     } else {
-        gc_threads = stgMallocBytes(
-            (to as usize).wrapping_mul(size_of::<*mut gc_thread>() as usize),
-            c"initGcThreads".as_ptr(),
-        ) as *mut *mut gc_thread;
-
-        initMutex(&raw mut gc_entry_mutex);
-        initCondition(&raw mut gc_entry_arrived_cv);
-        initCondition(&raw mut gc_entry_start_now_cv);
-        initMutex(&raw mut gc_exit_mutex);
-        initCondition(&raw mut gc_exit_arrived_cv);
-        initCondition(&raw mut gc_exit_leave_now_cv);
-        initMutex(&raw mut gc_running_mutex);
-        initCondition(&raw mut gc_running_cv);
-    }
-
-    i = from;
-
-    while i < to {
-        let ref mut fresh21 = *gc_threads.offset(i as isize);
-
-        *fresh21 = stgMallocAlignedBytes(
-            (size_of::<gc_thread>() as usize).wrapping_add(
-                (RtsFlags.GcFlags.generations as usize)
-                    .wrapping_mul(size_of::<gen_workspace>() as usize),
-            ),
-            align_of::<gc_thread>(),
-            c"alloc_gc_threads".as_ptr(),
-        ) as *mut gc_thread;
-
-        new_gc_thread(i, *gc_threads.offset(i as isize));
-        i = i.wrapping_add(1);
+        rts_assert!(from == 0 && to == 1);
+        let mut thread: *mut *mut gc_thread =
+            stgMallocBytes(size_of::<*mut gc_thread>(), c"alloc_gc_threads".as_ptr()).cast();
+        *thread = gct;
+        gc_threads = slice::from_raw_parts(*thread, 1);
+        new_gc_thread(0, gc_threads[0]);
     }
 }
 
@@ -1573,10 +1594,7 @@ unsafe fn freeGcThreads() {
     let mut g: u32 = 0;
 
     if !gc_threads.is_null() {
-        let mut i: u32 = 0;
-        i = 0;
-
-        while i < getNumCapabilities() as u32 {
+        for i in 0..getNumCapabilities() {
             g = 0;
 
             while g < RtsFlags.GcFlags.generations {
@@ -1590,8 +1608,7 @@ unsafe fn freeGcThreads() {
                 g = g.wrapping_add(1);
             }
 
-            stgFreeAligned(*gc_threads.offset(i as isize) as *mut c_void);
-            i = i.wrapping_add(1);
+            stg_free(*gc_threads.offset(i as isize));
         }
 
         closeCondition(&raw mut gc_running_cv);
@@ -1742,7 +1759,7 @@ unsafe fn scavenge_until_all_done() {
     traceEventGcDone((*gct).cap);
 }
 
-unsafe fn gcWorkerThread(mut cap: *mut Capability) {
+pub(crate) unsafe fn gcWorkerThread(mut cap: *mut Capability) {
     let mut saved_gct = null_mut::<gc_thread>();
     saved_gct = gct;
     gct = *gc_threads.offset((*cap).no as isize);
@@ -1901,9 +1918,7 @@ unsafe fn waitForGcThreads(mut cap: *mut Capability, mut idle_cap: *mut bool) {
             _assertFail(c"rts/sm/GC.c".as_ptr(), 1521);
         }
 
-        i = 0;
-
-        while i < getNumCapabilities() as u32 {
+        for i in 0..getNumCapabilities() {
             if !(i == me || *idle_cap.offset(i as isize) as i32 != 0) {
                 if (&raw mut (**gc_threads.offset(i as isize)).wakeup).load(Ordering::SeqCst)
                     != GC_THREAD_STANDING_BY as StgWord
@@ -1912,8 +1927,6 @@ unsafe fn waitForGcThreads(mut cap: *mut Capability, mut idle_cap: *mut bool) {
                     interruptCapability(getCapability(i));
                 }
             }
-
-            i = i.wrapping_add(1);
         }
 
         timedWaitCondition(
@@ -2195,16 +2208,11 @@ unsafe fn prepare_collected_gen(mut r#gen: *mut generation) {
     g = (*r#gen).no;
 
     if RtsFlags.GcFlags.useNonmoving as i32 != 0 && g == (*oldest_gen).no {
-        i = 0;
-
-        while i < getNumCapabilities() as u32 {
+        for i in 0..getNumCapabilities() {
             stash_mut_list(getCapability(i), g);
-            i = i.wrapping_add(1);
         }
     } else if g != 0 {
-        i = 0;
-
-        while i < getNumCapabilities() as u32 {
+        for i in 0..getNumCapabilities() {
             let mut old = ((*(getCapability as unsafe extern "C" fn(c_uint) -> *mut Capability)(i))
                 .mut_lists
                 .offset(g as isize) as *mut *mut bdescr)
@@ -2216,7 +2224,6 @@ unsafe fn prepare_collected_gen(mut r#gen: *mut generation) {
                 .mut_lists
                 .offset(g as isize) as *mut *mut bdescr)
                 .store(new, Ordering::Relaxed);
-            i = i.wrapping_add(1);
         }
     }
 
@@ -2383,11 +2390,8 @@ unsafe fn prepare_uncollected_gen(mut r#gen: *mut generation) {
         _assertFail(c"rts/sm/GC.c".as_ptr(), 1814);
     }
 
-    i = 0;
-
-    while i < getNumCapabilities() as u32 {
+    for i in 0..getNumCapabilities() {
         stash_mut_list(getCapability(i), (*r#gen).no);
-        i = i.wrapping_add(1);
     }
 
     if (*r#gen).scavenged_large_objects.is_null() as i32 as i64 != 0 {
@@ -2532,7 +2536,7 @@ unsafe fn init_gc_thread(mut t: *mut gc_thread) {
     (*t).max_n_todo_overflow = 0;
 }
 
-unsafe fn mark_root(mut user: *mut c_void, mut root: *mut *mut StgClosure) {
+unsafe extern "C" fn mark_root(mut user: *mut c_void, mut root: *mut *mut StgClosure) {
     let mut saved_gct = null_mut::<gc_thread>();
     saved_gct = gct;
     gct = user as *mut gc_thread;
@@ -2546,8 +2550,8 @@ unsafe fn resizeGenerations() {
     let mut size: W_ = 0;
     let mut min_alloc: W_ = 0;
     let mut words: W_ = 0;
-    let max: W_ = RtsFlags.GcFlags.maxHeapSize as W_;
-    let gens: W_ = RtsFlags.GcFlags.generations as W_;
+    let max = RtsFlags.GcFlags.maxHeapSize as usize;
+    let gens = RtsFlags.GcFlags.generations as usize;
 
     if (*oldest_gen).live_estimate != 0 {
         words = (*oldest_gen).live_estimate as W_;

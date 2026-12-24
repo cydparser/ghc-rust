@@ -1,6 +1,6 @@
 use crate::event_log::format::{
-    EventCapNo, EventCapsetType, EventKernelThreadId, EventTaskId, EventThreadID, EventTimestamp,
-    NUM_GHC_EVENT_TAGS,
+    EventCapNo, EventCapsetID, EventCapsetType, EventKernelThreadId, EventTaskId, EventThreadID,
+    EventTimestamp, NUM_GHC_EVENT_TAGS,
 };
 use crate::stg::types::{StgWord8, StgWord16, StgWord32, StgWord64};
 

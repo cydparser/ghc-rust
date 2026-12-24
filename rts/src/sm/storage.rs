@@ -1,12 +1,10 @@
-use crate::capability::Capability;
-use crate::capability::Capability;
 use crate::capability::{
-    getCapability, n_numa_nodes, recordClosureMutated, recordMutableCap, regTableToCapability,
+    Capability, getCapability, n_numa_nodes, recordClosureMutated, recordMutableCap,
+    regTableToCapability,
 };
 use crate::event_log::postInitEvent;
 use crate::ffi::rts::constants::{LDV_SHIFT, LDV_STATE_CREATE};
 use crate::ffi::rts::non_moving::{nonmoving_write_barrier_enabled, updateRemembSetPushClosure_};
-use crate::ffi::rts::os_threads::{Mutex, closeMutex, initMutex};
 use crate::ffi::rts::prof::ccs::{era, user_era};
 use crate::ffi::rts::spin_lock::initSpinLock;
 use crate::ffi::rts::storage::block::{
@@ -14,7 +12,6 @@ use crate::ffi::rts::storage::block::{
     Bdescr, LARGE_OBJECT_THRESHOLD, MBLOCK_SIZE, allocBlockOnNode, allocGroupOnNode, bdescr,
     bdescr_, dbl_link_onto, freeGroup, initBlockAllocator,
 };
-use crate::ffi::rts::storage::block::{BLOCK_SIZE, bdescr};
 use crate::ffi::rts::storage::closure_macros::{
     INFO_PTR_TO_STRUCT, LOOKS_LIKE_CLOSURE_PTR, LOOKS_LIKE_INFO_PTR_NOT_NULL, SET_INFO_RELAXED,
     SET_INFO_RELEASE, doingErasProfiling, doingLDVProfiling, doingRetainerProfiling,
@@ -31,7 +28,6 @@ use crate::ffi::rts::storage::heap_alloc::{gc_alloc_block_sync, mblock_address_s
 use crate::ffi::rts::storage::m_block::{freeAllMBlocks, initMBlocks};
 use crate::ffi::rts::storage::tso::{StgStack, StgTSO_};
 use crate::ffi::rts::threads::getNumCapabilities;
-use crate::ffi::rts::types::StgClosure;
 use crate::ffi::rts::types::{StgClosure, StgInfoTable, StgTSO};
 use crate::ffi::rts::{_assertFail, exitHeapOverflow};
 use crate::ffi::stg::misc_closures::{
@@ -44,7 +40,6 @@ use crate::ffi::stg::smp::cas;
 use crate::ffi::stg::{ASSIGN_Int64, BITS_PER_BYTE, PK_Int64, W_};
 use crate::hs_ffi::{HS_INT32_MAX, HS_WORD_MAX};
 use crate::prelude::*;
-use crate::rts_flags::RtsFlags;
 use crate::rts_flags::RtsFlags;
 use crate::rts_messages::{barf, errorBelch};
 use crate::rts_utils::{stgFree, stgMallocBytes, stgReallocBytes};
@@ -63,9 +58,6 @@ use crate::sm::non_moving_mark::{
     updateRemembSetPushStack, updateRemembSetPushTSO,
 };
 use crate::sm::sanity::checkNurserySanity;
-use crate::sm::storage::{
-    END_OF_CAF_LIST, STATIC_FLAG_LIST, clear_blocks, finishedNurseryBlock, newNurseryBlock,
-};
 use crate::stats::{stat_exitReport, statDescribeGens};
 use crate::stg::types::{
     StgHalfWord, StgInt64, StgPtr, StgVolatilePtr, StgWord, StgWord8, StgWord16, StgWord32,

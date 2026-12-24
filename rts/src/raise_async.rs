@@ -188,7 +188,7 @@ unsafe fn throwToMsg(mut cap: *mut Capability, mut msg: *mut MessageThrowTo) -> 
 
         what_next = (&raw mut (*target).what_next).load(Ordering::SeqCst);
 
-        if what_next as i32 == ThreadComplete || what_next as i32 == ThreadKilled {
+        if what_next == ThreadComplete || what_next == ThreadKilled {
             return THROWTO_SUCCESS as u32;
         }
 
